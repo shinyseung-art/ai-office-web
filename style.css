@@ -52,6 +52,11 @@ textarea {
   min-height: 100dvh;
 }
 
+.screen[hidden],
+[hidden] {
+  display: none !important;
+}
+
 /* ------------------------------------------------------------ 로그인 */
 .login {
   display: flex;
