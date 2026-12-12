@@ -17,11 +17,16 @@
   var KEY_MEETING = "ai-office.meeting";
   var KEY_SENT = "ai-office.sent";
 
-  var NAMES = { me: "나", pickle: "피클AI", muse: "메타 뮤즈" };
-  var AVATARS = { me: "🙂", pickle: "🥒", muse: "🎼" };
+  var NAMES = { me: "나", pickle: "피클AI", muse: "메타 뮤즈", claude: "클로드", chatgpt: "챗지피티" };
+  var AVATARS = { me: "🙂", pickle: "🥒", muse: "🎼", claude: "✳️", chatgpt: "🌀" };
+  var AGENT_ORDER = ["pickle", "agent-room", "claude", "chatgpt"];
+  var AGENT_KEY = { pickle: "pickle", "agent-room": "muse", claude: "claude", chatgpt: "chatgpt" };
+  var TARGET_SOURCE = { muse: "web", pickle: "pickle", claude: "claude", chatgpt: "chatgpt" };
+  var SOURCE_LABEL = { web: "메타 뮤즈", pickle: "피클AI", claude: "클로드", chatgpt: "챗지피티" };
+  var CONNECTION_LABEL = { api: "API", manual: "수동", polling: "폴링" };
   var POLL_DESK_MS = 25000;
   var POLL_ROOM_MS = 28000;
-  var FETCH_LIMIT = 200;
+  var FETCH_LIMIT = 500;
 
   var state = {
     token: "",
@@ -32,6 +37,10 @@
     deskSent: [],
     deskReplies: {},
     roomItems: [],
+    usage: null,
+    search: "",
+    filter: "all",
+    drafts: {},
     sentIds: new Set(readSent()),
     hidden: new Set(),
     ackedIds: new Set(),
@@ -96,9 +105,19 @@
     }
   }
 
-  /** 항목을 답변하는 쪽: pickle 큐는 피클AI, web/agent-room 큐는 메타 뮤즈 */
+  /** 항목을 답변하는 쪽: web 큐는 메타 뮤즈, 나머지는 자기 슬롯 */
   function answererOf(item) {
-    return item && item.source === "pickle" ? "pickle" : "muse";
+    if (!item) return "muse";
+    if (item.source === "web" || item.source === "agent-room") return "muse";
+    if (item.source === "pickle") return "pickle";
+    if (item.source === "claude") return "claude";
+    if (item.source === "chatgpt") return "chatgpt";
+    return "muse";
+  }
+
+  /** 사용량 API 의 source 키를 말풍선 author 키로 */
+  function agentAuthorKey(source) {
+    return AGENT_KEY[source] || source;
   }
 
   function stripTurnHeader(text) {
@@ -294,6 +313,7 @@
       panel.hidden = !active;
     });
     stopTimers();
+    syncUsage();
     if (isDesk) {
       renderDesk();
       state.timer = setInterval(function () {
@@ -304,6 +324,7 @@
       renderRoom();
       state.timer = setInterval(function () {
         syncRoom().catch(roomError);
+        syncUsage();
       }, POLL_ROOM_MS);
       syncRoom().catch(roomError);
     }
@@ -328,6 +349,92 @@
 
   function setHint(id, text) {
     el(id).textContent = text;
+  }
+
+  // ---------------------------------------------------------------- 사용량 바
+  function fmtTokens(value) {
+    var n = Number(value) || 0;
+    if (n >= 1000000) return (n / 1000000).toFixed(1).replace(/\.0$/, "") + "M";
+    if (n >= 1000) return (n / 1000).toFixed(1).replace(/\.0$/, "") + "k";
+    return String(n);
+  }
+
+  function syncUsage() {
+    return api("/api/agent-chat/usage")
+      .then(function (data) {
+        state.usage = data;
+        renderUsage();
+      })
+      .catch(function (err) {
+        if (err && err.code === 401) return;
+        var box = el("usage-bar");
+        if (!state.usage && box) {
+          box.textContent = "";
+          var note = document.createElement("p");
+          note.className = "usage-empty";
+          note.textContent = "사용량을 불러오지 못했어요 · " + (err.message || "");
+          box.appendChild(note);
+        }
+      });
+  }
+
+  function renderUsage() {
+    var box = el("usage-bar");
+    if (!box) return;
+    var data = state.usage;
+    box.textContent = "";
+    if (!data || !data.agents) {
+      var loading = document.createElement("p");
+      loading.className = "usage-empty";
+      loading.textContent = "사용량 불러오는 중…";
+      box.appendChild(loading);
+      return;
+    }
+    var frag = document.createDocumentFragment();
+    AGENT_ORDER.forEach(function (source) {
+      var agent = data.agents[source];
+      if (!agent) return;
+      var card = document.createElement("div");
+      card.className = "usage-card usage-card--" + agentAuthorKey(source);
+      card.dataset.source = source;
+
+      var head = document.createElement("div");
+      head.className = "usage-head";
+      var name = document.createElement("span");
+      name.className = "usage-name";
+      name.textContent = agent.label;
+      var conn = document.createElement("span");
+      conn.className = "usage-conn usage-conn--" + (agent.connection || "manual");
+      conn.textContent = CONNECTION_LABEL[agent.connection] || "수동";
+      head.append(name, conn);
+
+      var tokens = document.createElement("p");
+      tokens.className = "usage-tokens";
+      var measured = Number(agent.total_tokens) || 0;
+      var estimated = Number(agent.total_tokens_est) || 0;
+      tokens.textContent = fmtTokens(measured || estimated) + "토큰";
+      if (!measured && estimated) tokens.classList.add("is-est");
+
+      var sub = document.createElement("p");
+      sub.className = "usage-sub";
+      var parts = [String(agent.calls || 0) + "회"];
+      if (agent.pending) parts.push("대기 " + agent.pending);
+      sub.textContent = parts.join(" · ");
+
+      card.append(head, tokens, sub);
+
+      var noteText = agent.remaining_label || agent.quota_note || "";
+      if (noteText) {
+        var note = document.createElement("p");
+        note.className = "usage-note";
+        note.textContent = noteText;
+        note.title = agent.quota_note || noteText;
+        card.appendChild(note);
+      }
+      if (agent.status === "error") card.classList.add("is-error");
+      frag.appendChild(card);
+    });
+    box.appendChild(frag);
   }
 
   // ---------------------------------------------------------------- 탭 1 · 비서실 지시
@@ -368,8 +475,9 @@
         var head = document.createElement("div");
         head.className = "desk-card-head";
         var target = document.createElement("span");
-        target.className = "desk-target desk-target--" + (entry.source === "pickle" ? "pickle" : "muse");
-        target.textContent = entry.source === "pickle" ? "피클AI" : "메타 뮤즈";
+        var targetKey = entry.source === "pickle" ? "pickle" : entry.source === "claude" ? "claude" : entry.source === "chatgpt" ? "chatgpt" : "muse";
+        target.className = "desk-target desk-target--" + targetKey;
+        target.textContent = SOURCE_LABEL[entry.source] || "메타 뮤즈";
         var status = document.createElement("span");
         status.className = "desk-status" + (answer ? " is-done" : "");
         status.textContent = answer ? "답변 도착" : "답변 대기 중";
@@ -399,7 +507,7 @@
     var text = input.value.trim();
     if (!text || state.busy) return;
     state.busy = true;
-    var source = state.target === "pickle" ? "pickle" : "web";
+    var source = TARGET_SOURCE[state.target] || "web";
     api("/api/muse-chat/send", {
       method: "POST",
       body: { message: text, source: source, meeting_turns: 1 }
@@ -410,6 +518,7 @@
         state.deskSent.push({ id: item.id, source: source, text: text, createdAt: item.created_at });
         input.value = "";
         renderDesk();
+        syncUsage();
         setHint("desk-hint", "전달했습니다 · 25초마다 답변을 확인합니다.");
         listScrollToTop();
       })
@@ -542,6 +651,58 @@
     return badge;
   }
 
+  /** 클로드·챗지피티 대기 항목에 붙여넣기 답변 입력창 */
+  function makeManualReply(item) {
+    var author = answererOf(item);
+    var form = document.createElement("form");
+    form.className = "manual-reply manual-reply--" + author;
+    form.dataset.id = item.id;
+
+    var note = document.createElement("p");
+    note.className = "manual-note";
+    note.textContent =
+      "🖐 " + NAMES[author] + " 답변 대기 · 받은 답변을 붙여넣으면 대화에 바로 붙습니다.";
+
+    var row = document.createElement("div");
+    row.className = "input-row";
+    var input = document.createElement("textarea");
+    input.rows = 2;
+    input.placeholder = NAMES[author] + " 답변을 붙여넣으세요";
+    input.value = state.drafts[item.id] || "";
+    input.addEventListener("input", function () {
+      state.drafts[item.id] = input.value;
+    });
+    input.addEventListener("keydown", function (event) {
+      if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        if (typeof form.requestSubmit === "function") form.requestSubmit();
+      }
+    });
+    var button = document.createElement("button");
+    button.type = "submit";
+    button.className = "send-btn is-mini";
+    button.textContent = "전송";
+    row.append(input, button);
+    form.append(note, row);
+    return form;
+  }
+
+  function itemMatches(item) {
+    var filter = state.filter || "all";
+    if (filter === "meeting" && !item.meeting_id) return false;
+    if (filter === "single" && item.meeting_id) return false;
+    if (filter !== "all" && filter !== "meeting" && filter !== "single") {
+      if (answererOf(item) !== agentAuthorKey(filter)) return false;
+    }
+    var query = (state.search || "").trim().toLowerCase();
+    if (!query) return true;
+    var haystack = [item.topic, item.message, item.reply]
+      .filter(Boolean)
+      .join("\n")
+      .toLowerCase();
+    return haystack.indexOf(query) >= 0;
+  }
+
   function renderRoom() {
     var list = el("room-list");
     var stick = isNearBottom(list);
@@ -556,8 +717,18 @@
       return;
     }
 
+    var items = state.roomItems.filter(itemMatches);
+    if (!items.length) {
+      var noMatch = document.createElement("p");
+      noMatch.className = "empty-note";
+      noMatch.textContent = "검색어·필터에 맞는 대화가 없습니다.";
+      list.appendChild(noMatch);
+      syncRestoreButton();
+      return;
+    }
+
     var frag = document.createDocumentFragment();
-    state.roomItems.forEach(function (item) {
+    items.forEach(function (item) {
       var author = answererOf(item);
       var isMeeting = Boolean(item.meeting_id);
 
@@ -611,6 +782,10 @@
             })
           );
         }
+      }
+
+      if (item.status === "pending" && (item.source === "claude" || item.source === "chatgpt")) {
+        frag.appendChild(makeManualReply(item));
       }
     });
     list.appendChild(frag);
@@ -718,6 +893,54 @@
     el("restore-btn").addEventListener("click", function () {
       state.hidden.clear();
       renderRoom();
+    });
+
+    el("room-search").addEventListener("input", function (event) {
+      state.search = event.target.value || "";
+      el("search-clear").hidden = !state.search;
+      renderRoom();
+    });
+
+    el("search-clear").addEventListener("click", function () {
+      state.search = "";
+      el("room-search").value = "";
+      el("search-clear").hidden = true;
+      renderRoom();
+    });
+
+    el("room-filters").addEventListener("click", function (event) {
+      var btn = event.target.closest("[data-filter]");
+      if (!btn) return;
+      state.filter = btn.dataset.filter;
+      Array.prototype.forEach.call(
+        el("room-filters").querySelectorAll(".chip"),
+        function (node) {
+          node.classList.toggle("is-active", node === btn);
+        }
+      );
+      renderRoom();
+    });
+
+    el("room-list").addEventListener("submit", function (event) {
+      var form = event.target.closest(".manual-reply");
+      if (!form) return;
+      event.preventDefault();
+      var id = form.dataset.id;
+      var input = form.querySelector("textarea");
+      var text = input ? input.value.trim() : "";
+      if (!id || !text || state.busy) return;
+      state.busy = true;
+      api("/api/agent-chat/reply", { method: "POST", body: { id: id, reply: text } })
+        .then(function () {
+          delete state.drafts[id];
+          setStatus("수동 답변을 보냈습니다");
+          return syncRoom();
+        })
+        .then(syncUsage)
+        .catch(roomError)
+        .then(function () {
+          state.busy = false;
+        });
     });
 
     ["desk-input", "room-input"].forEach(function (id) {

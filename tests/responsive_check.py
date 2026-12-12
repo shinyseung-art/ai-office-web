@@ -314,7 +314,80 @@ def main() -> int:
         page.click("#restore-btn")
         check(page.locator(".msg").count() == before, "되돌리기로 복원", str(page.locator(".msg").count()))
 
-        # 7) 저장 위치
+        # 7) 에이전트 4인 사용량 바
+        page.wait_for_selector(".usage-card", timeout=10000)
+        check(page.locator(".usage-card").count() == 4, "사용량 바 4인 카드", str(page.locator(".usage-card").count()))
+        usage_text = page.inner_text("#usage-bar")
+        check(
+            all(name in usage_text for name in ("피클AI", "메타 뮤즈", "클로드", "챗지피티")),
+            "사용량 바에 4인 이름",
+            " / ".join(usage_text.split("\n")),
+        )
+        check(
+            "토큰" in usage_text and "회" in usage_text,
+            "사용량 카드에 호출 수·토큰",
+        )
+
+        # 8) 클로드 대상 지시 → 수동 답변 UI → 말풍선 색
+        page.click("#tab-desk")
+        page.click('[data-target="claude"]')
+        page.fill("#desk-input", "클로드에게: 논문 심사 체크리스트 정리해 줘")
+        page.click('#desk-form button[type="submit"]')
+        page.wait_for_selector(".desk-target--claude", timeout=10000)
+        check(
+            page.locator(".desk-target--claude").first.inner_text() == "클로드",
+            "클로드 대상 지시 카드",
+        )
+        claude_pending = offline_api("GET", "/api/muse-chat/pending?source=claude")
+        check(bool(claude_pending), "릴레이에 클로드 큐 항목 생성", str(len(claude_pending)))
+        claude_id = claude_pending[0]["id"]
+
+        page.click("#tab-room")
+        page.click('[data-filter="claude"]')
+        page.wait_for_selector('.manual-reply[data-id="%s"]' % claude_id, timeout=10000)
+        check(True, "클로드 대기 항목에 수동 답변 입력창")
+        page.fill(
+            '.manual-reply[data-id="%s"] textarea' % claude_id,
+            "클로드 답변: 심사 자료는 1) 논문 요약 2) 발표 슬라이드 3) 예상 질문 순으로 준비하면 됩니다.",
+        )
+        page.click('.manual-reply[data-id="%s"] button[type="submit"]' % claude_id)
+        page.wait_for_selector(".msg--claude .bubble", timeout=15000)
+        check(True, "수동 답변이 클로드 말풍선으로 표시")
+        claude_bg = page.evaluate(
+            "getComputedStyle(document.querySelector('.msg--claude .bubble')).backgroundColor"
+        )
+        check(claude_bg == "rgb(248, 228, 216)", "클로드 말풍선 색(테라코타)", claude_bg)
+        check(
+            page.locator('.manual-reply[data-id="%s"]' % claude_id).count() == 0,
+            "답변 후 대기 입력창 사라짐",
+        )
+
+        # 9) 이전 대화 검색·필터
+        page.click('[data-filter="all"]')
+        total_rows = page.locator(".msg").count()
+        page.fill("#room-search", "체크리스트")
+        page.wait_for_timeout(200)
+        searched = page.locator(".msg").count()
+        check(searched < total_rows, "검색 시 말풍선 줄어듦", f"{total_rows}→{searched}")
+        check(
+            page.locator('.msg--claude .bubble').count() == 1,
+            "검색 결과에 클로드 답변 포함",
+        )
+        check(page.is_visible("#search-clear"), "검색어 지우기 버튼 노출")
+        page.click("#search-clear")
+        page.wait_for_timeout(200)
+        check(page.locator(".msg").count() == total_rows, "검색 지우면 모두 복원")
+        page.click('[data-filter="meeting"]')
+        page.wait_for_timeout(200)
+        check(
+            page.locator(".relay-badge").count() > 0 and page.locator(".manual-reply").count() == 0,
+            "회의 필터는 회의 항목만 표시",
+            str(page.locator(".msg").count()),
+        )
+        page.click('[data-filter="all"]')
+        page.screenshot(path=str(SHOTS / "390-room-agents.png"))
+
+        # 10) 저장 위치
         storage = page.evaluate(
             "() => ({session: Object.keys(sessionStorage), local: Object.keys(localStorage)})"
         )
@@ -325,7 +398,7 @@ def main() -> int:
         )
         check(not console_errors, "콘솔 오류 없음", "; ".join(console_errors[:3]))
 
-        # 8) 320px 확인
+        # 11) 320px 확인
         page.set_viewport_size({"width": 320, "height": 720})
         page.wait_for_timeout(300)
         sw, cw = scroll_width(page)
@@ -333,7 +406,7 @@ def main() -> int:
         page.screenshot(path=str(SHOTS / "320-room.png"))
         page.set_viewport_size({"width": 390, "height": 844})
 
-        # 9) 401 → 즉시 로그인 화면
+        # 12) 401 → 즉시 로그인 화면
         bad_ctx = browser.new_context(viewport={"width": 390, "height": 844})
         bad_page = bad_ctx.new_page()
         bad_page.route(
