@@ -37,6 +37,7 @@
     deskSent: [],
     deskReplies: {},
     roomItems: [],
+    roomLimit: 120,
     usage: null,
     search: "",
     filter: "all",
@@ -727,6 +728,20 @@
       return;
     }
 
+    var hiddenCount = Math.max(0, items.length - state.roomLimit);
+    if (hiddenCount > 0) {
+      items = items.slice(-state.roomLimit);
+      var moreBtn = document.createElement("button");
+      moreBtn.type = "button";
+      moreBtn.className = "more-btn";
+      moreBtn.textContent = "이전 대화 " + hiddenCount + "건 더 보기";
+      moreBtn.addEventListener("click", function () {
+        state.roomLimit += 120;
+        renderRoom();
+      });
+      list.appendChild(moreBtn);
+    }
+
     var frag = document.createDocumentFragment();
     items.forEach(function (item) {
       var author = answererOf(item);
@@ -897,6 +912,7 @@
 
     el("room-search").addEventListener("input", function (event) {
       state.search = event.target.value || "";
+      state.roomLimit = 120;
       el("search-clear").hidden = !state.search;
       renderRoom();
     });
@@ -912,6 +928,7 @@
       var btn = event.target.closest("[data-filter]");
       if (!btn) return;
       state.filter = btn.dataset.filter;
+      state.roomLimit = 120;
       Array.prototype.forEach.call(
         el("room-filters").querySelectorAll(".chip"),
         function (node) {
